@@ -40,10 +40,24 @@
         <input id="url" type="url" placeholder="https://paste-your-very-long-link-here.com/..." required>
         <button id="submit" type="submit" class="go"><span>Snip it</span><b>&rarr;</b></button>
       </div>
-      <label class="lbl" for="alias">Custom alias <em>optional</em></label>
-      <div class="alias">
-        <span class="prefix" id="prefix"></span>
-        <input id="alias" type="text" placeholder="my-link" pattern="[A-Za-z0-9_\-]{3,32}" title="3-32 letters, digits, _ or -">
+      <div class="opts">
+        <div class="opt">
+          <label class="lbl" for="alias">Custom alias <em>optional</em></label>
+          <div class="alias">
+            <span class="prefix" id="prefix"></span>
+            <input id="alias" type="text" placeholder="my-link" pattern="[A-Za-z0-9_\-]{3,32}" title="3-32 letters, digits, _ or -">
+          </div>
+        </div>
+        <div class="opt">
+          <label class="lbl" for="expires">Expires</label>
+          <select id="expires" class="select">
+            <option value="never">never</option>
+            <option value="1h">in 1 hour</option>
+            <option value="1d">in 1 day</option>
+            <option value="7d">in 7 days</option>
+            <option value="30d">in 30 days</option>
+          </select>
+        </div>
       </div>
       <p id="error" class="error" role="alert" hidden></p>
     </form>
@@ -59,7 +73,10 @@
       </div>
       <div class="snip-final" id="snip-final" hidden>
         <a id="result-link" target="_blank" rel="noopener"></a>
-        <button id="copy-result" class="mini" type="button">Copy</button>
+        <span class="snip-btns">
+          <button id="qr-result" class="mini" type="button">QR</button>
+          <button id="copy-result" class="mini" type="button">Copy</button>
+        </span>
       </div>
     </section>
 
@@ -72,7 +89,15 @@
     <section class="ledger">
       <div class="ledger-head">
         <h2>The ledger</h2>
-        <input id="search" type="search" placeholder="search...  ( / )" aria-label="Search links" aria-keyshortcuts="/">
+        <div class="tools">
+          <input id="search" type="search" placeholder="search...  ( / )" aria-label="Search links" aria-keyshortcuts="/">
+          <select id="sort" class="select small" aria-label="Sort links">
+            <option value="new">newest</option>
+            <option value="clicks">most clicks</option>
+            <option value="az">a &ndash; z</option>
+          </select>
+          <button id="export" class="ghost" type="button">Export CSV</button>
+        </div>
       </div>
       <ul id="list" class="list"></ul>
       <p id="empty" class="empty"></p>
@@ -80,6 +105,15 @@
   </main>
 
   <footer class="foot wrap">shortly &mdash; express + typescript &mdash; made to be small</footer>
+  <dialog id="qr" class="qr" aria-labelledby="qr-title">
+    <p class="lbl" id="qr-title">Scan to open</p>
+    <img id="qr-img" alt="" width="240" height="240">
+    <p class="qr-url" id="qr-url"></p>
+    <div class="qr-acts">
+      <a id="qr-download" class="mini dark" download>Download SVG</a>
+      <button id="qr-close" class="mini dark" type="button">Close</button>
+    </div>
+  </dialog>
   <div id="toast" class="toast" role="status"></div>
   <script src="/app.js" type="module"></script>
 </body>

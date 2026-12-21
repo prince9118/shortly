@@ -8,12 +8,16 @@ Built with Node.js, Express 5 and TypeScript, organised as an npm workspaces mon
 
 - Shorten any `http(s)` URL to a random 7-character code, or choose your own alias
 - `302` redirects with a click counter and last-clicked timestamp
+- Optional expiry (1 hour, 1 day, 7 days or 30 days); expired links return `410 Gone`
+- A QR code for every link, served as SVG
 - Links persist to disk and survive restarts
 - Web UI with:
   - an animated "snip" that cuts your long link down to the short one
   - scrolling URL strips and count-up stats
-  - a searchable list showing clicks and characters saved per link
-  - copy, open and delete actions
+  - a searchable, sortable list (newest, most clicks, A to Z) showing clicks, characters saved and expiry per link
+  - copy, QR code and delete actions, with an inline delete confirm
+  - CSV export of all links
+  - keyboard friendly: visible focus, `/` to search, `Esc` to clear
 - Small REST API (see below)
 
 ## Structure
@@ -64,18 +68,21 @@ All bodies are JSON. A link looks like this:
   "clicks": 0,
   "createdAt": "2026-11-09T10:00:00.000Z",
   "lastClickedAt": null,
+  "expiresAt": null,
+  "expired": false,
   "shortUrl": "http://localhost:4000/example"
 }
 ```
 
-| Method   | Path               | Description                                              |
-| -------- | ------------------ | -------------------------------------------------------- |
-| `POST`   | `/api/links`       | Create a link. Body: `{ "url", "alias"? }`. Returns `201` |
-| `GET`    | `/api/links`       | List links (newest first) plus totals                    |
-| `GET`    | `/api/links/:code` | Get one link                                             |
-| `DELETE` | `/api/links/:code` | Delete a link. Returns `204`                             |
-| `GET`    | `/:code`           | Redirect (`302`) to the original URL and count the click |
-| `GET`    | `/health`          | Health check                                             |
+| Method   | Path                  | Description                                                              |
+| -------- | --------------------- | ------------------------------------------------------------------------ |
+| `POST`   | `/api/links`          | Create a link. Body: `{ "url", "alias"?, "expiresIn"? }`. Returns `201`  |
+| `GET`    | `/api/links`          | List links (newest first) plus totals                                    |
+| `GET`    | `/api/links/:code`    | Get one link                                                             |
+| `GET`    | `/api/links/:code/qr` | QR code for the short link, as `image/svg+xml`                           |
+| `DELETE` | `/api/links/:code`    | Delete a link. Returns `204`                                             |
+| `GET`    | `/:code`              | Redirect (`302`) and count the click; `410` if the link has expired      |
+| `GET`    | `/health`             | Health check                                                             |
 
 ### Create a link
 
@@ -87,7 +94,8 @@ curl -X POST http://localhost:4000/api/links \
 
 - `url` is required, must be `http` or `https`, and at most 2048 characters.
 - `alias` is optional: 3-32 characters of letters, digits, `_` or `-`.
-- Errors: `400` for an invalid URL or alias, `409` if the alias is taken or reserved (`api`, `health`, `index`, `app`, `styles`, `favicon`).
+- `expiresIn` is optional: `never` (default), `1h`, `1d`, `7d` or `30d`. Expired links stay in the list but stop redirecting, and their clicks are no longer counted.
+- Errors: `400` for an invalid URL, alias or `expiresIn`, `409` if the alias is taken or reserved (`api`, `health`, `index`, `app`, `styles`, `favicon`).
 
 ### List links
 

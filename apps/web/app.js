@@ -42,6 +42,15 @@ function ago(iso) {
   return new Date(iso).toLocaleDateString();
 }
 
+/** "in 3d", "in 5h", "in 12m" until a future time. */
+function until(iso) {
+  const s = Math.max(0, (new Date(iso) - Date.now()) / 1000);
+  if (s < 3600) return `in ${Math.max(1, Math.ceil(s / 60))}m`;
+  if (s < 86400) return `in ${Math.round(s / 3600)}h`;
+  return `in ${Math.round(s / 86400)}d`;
+}
+
+const isExpired = (l) => l.expired || (l.expiresAt && Date.parse(l.expiresAt) <= Date.now());
 const bare = (u) => u.replace(/^https?:\/\//, "");
 const saved = (l) => Math.max(0, bare(l.url).length - bare(l.shortUrl).length);
 const fmt = (n) => n.toLocaleString();
@@ -81,11 +90,13 @@ function renderLink(l, i) {
   const prev = clickMap.get(l.code);
   const bumped = prev !== undefined && l.clicks > prev;
 
+  const expired = isExpired(l);
   const code = el(
     "div",
     { className: "code" },
     el("a", { href: l.shortUrl, target: "_blank", rel: "noopener" }, bare(l.shortUrl)),
-    ...(s > 0 ? [el("span", { className: "saved" }, `-${s} chars`)] : []),
+    ...(s > 0 && !expired ? [el("span", { className: "saved" }, `-${s} chars`)] : []),
+    ...(l.expiresAt ? [el("span", { className: "exp", title: new Date(l.expiresAt).toLocaleString() }, expired ? "expired" : `expires ${until(l.expiresAt)}`)] : []),
   );
   const dest = el("div", { className: "dest", title: l.url }, l.url);
   const meta = el("div", { className: "meta" });
@@ -95,18 +106,23 @@ function renderLink(l, i) {
 
   const count = el("div", { className: `count${bumped ? " bump" : ""}` }, el("strong", {}, fmt(l.clicks)), el("span", {}, l.clicks === 1 ? "click" : "clicks"));
 
-  const li = el("li", { className: `item${isNew ? " enter" : ""}` });
-  const acts = el(
-    "div",
-    { className: "acts" },
-    el("button", { type: "button", ariaLabel: `Copy ${bare(l.shortUrl)}`, onclick: () => copy(l.shortUrl) }, "copy"),
-    el("button", { type: "button", ariaLabel: `Open ${bare(l.shortUrl)}`, onclick: () => window.open(l.shortUrl, "_blank", "noopener") }, "open"),
-    el("button", {
+  const li = el("li", { className: `item${isNew ? " enter" : ""}${expired ? " expired" : ""}` });
+  const name = bare(l.shortUrl);
+  const del = el("button", {
       type: "button",
       className: "del",
-      ariaLabel: `Delete ${bare(l.shortUrl)}`,
+      ariaLabel: `Delete ${name}`,
       onclick: async () => {
-        if (!confirm(`Delete ${l.shortUrl}?`)) return;
+        // first click arms the button, second click (within 3s) deletes
+        if (!del.classList.contains("arm")) {
+          del.classList.add("arm");
+          del.textContent = "sure?";
+          del.ariaLabel = `Confirm delete ${name}`;
+          clearTimeout(del.timer);
+          del.timer = setTimeout(disarm, 3000);
+          return;
+        }
+        clearTimeout(del.timer);
         try {
           const res = await fetch(`/api/links/${encodeURIComponent(l.code)}`, { method: "DELETE" });
           if (!res.ok && res.status !== 404) throw new Error();
@@ -126,16 +142,36 @@ function renderLink(l, i) {
         toast("Link deleted");
         load();
       },
-    }, "delete"),
+    }, "delete");
+  const disarm = () => {
+    del.classList.remove("arm");
+    del.textContent = "delete";
+    del.ariaLabel = `Delete ${name}`;
+  };
+  del.addEventListener("blur", disarm);
+
+  const acts = el(
+    "div",
+    { className: "acts" },
+    el("button", { type: "button", ariaLabel: `Copy ${name}`, onclick: () => copy(l.shortUrl) }, "copy"),
+    el("button", { type: "button", ariaLabel: `QR code for ${name}`, onclick: () => showQr(l) }, "qr"),
+    del,
   );
   li.append(code, dest, meta, el("div", { className: "side" }, count, acts));
   if (isNew) li.style.animationDelay = `${firstLoad ? Math.min(i, 8) * 70 : 0}ms`;
   return li;
 }
 
+const SORTS = {
+  new: (a, b) => b.createdAt.localeCompare(a.createdAt),
+  clicks: (a, b) => b.clicks - a.clicks || b.createdAt.localeCompare(a.createdAt),
+  az: (a, b) => a.code.localeCompare(b.code, undefined, { sensitivity: "base" }),
+};
+
 function renderList() {
   const q = $("search").value.trim().toLowerCase();
-  const links = q ? allLinks.filter((l) => l.code.toLowerCase().includes(q) || l.url.toLowerCase().includes(q)) : allLinks;
+  const filtered = q ? allLinks.filter((l) => l.code.toLowerCase().includes(q) || l.url.toLowerCase().includes(q)) : allLinks;
+  const links = [...filtered].sort(SORTS[$("sort").value] ?? SORTS.new);
   $("list").replaceChildren(...links.map(renderLink));
   for (const l of allLinks) { known.add(l.code); clickMap.set(l.code, l.clicks); }
   firstLoad = false;
@@ -161,7 +197,7 @@ async function load() {
     if (!res.ok) throw new Error();
     const data = await res.json();
     loadFailed = false;
-    const sig = JSON.stringify(data.links.map((l) => [l.code, l.clicks, l.url]));
+    const sig = JSON.stringify(data.links.map((l) => [l.code, l.clicks, l.url, l.expired]));
     if (sig === lastSig) { refreshTimes(); return; } // nothing changed: keep the DOM (and focus) as is
     lastSig = sig;
     allLinks = data.links;
@@ -176,6 +212,40 @@ async function load() {
 
 const search = $("search");
 search.addEventListener("input", renderList);
+$("sort").addEventListener("change", renderList);
+
+/* ---------- qr code ---------- */
+const qrDialog = $("qr");
+function showQr(l) {
+  const src = `/api/links/${encodeURIComponent(l.code)}/qr`;
+  $("qr-img").src = src;
+  $("qr-img").alt = `QR code for ${bare(l.shortUrl)}`;
+  $("qr-url").textContent = bare(l.shortUrl);
+  $("qr-download").href = src;
+  $("qr-download").download = `shortly-${l.code}.svg`;
+  qrDialog.showModal();
+}
+$("qr-close").addEventListener("click", () => qrDialog.close());
+// click on the backdrop closes it
+qrDialog.addEventListener("click", (e) => { if (e.target === qrDialog) qrDialog.close(); });
+
+/* ---------- csv export ---------- */
+$("export").addEventListener("click", () => {
+  if (!allLinks.length) { toast("Nothing to export"); return; }
+  const cell = (v) => {
+    const s = String(v ?? "");
+    return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const rows = [
+    ["code", "short_url", "url", "clicks", "created_at", "last_clicked_at", "expires_at"],
+    ...allLinks.map((l) => [l.code, l.shortUrl, l.url, l.clicks, l.createdAt, l.lastClickedAt, l.expiresAt]),
+  ];
+  const blob = new Blob([rows.map((r) => r.map(cell).join(",")).join("\r\n")], { type: "text/csv" });
+  const a = el("a", { href: URL.createObjectURL(blob), download: `shortly-links-${new Date().toISOString().slice(0, 10)}.csv` });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  toast(`Exported ${allLinks.length} links`);
+});
 search.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && search.value) { search.value = ""; renderList(); }
 });
@@ -212,6 +282,7 @@ async function snip(data) {
   $("result-link").href = data.shortUrl;
   $("result-link").textContent = short;
   $("copy-result").onclick = () => copy(data.shortUrl);
+  $("qr-result").onclick = () => showQr(data);
 
   const finish = () => {
     if (run !== snipRun) return;
@@ -274,7 +345,11 @@ form.addEventListener("submit", async (e) => {
     const res = await fetch("/api/links", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url: urlInput.value.trim(), alias: aliasInput.value.trim() || undefined }),
+      body: JSON.stringify({
+        url: urlInput.value.trim(),
+        alias: aliasInput.value.trim() || undefined,
+        expiresIn: $("expires").value,
+      }),
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || "Something went wrong");

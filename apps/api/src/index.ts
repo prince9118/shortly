@@ -1,7 +1,8 @@
 import express from "express";
 import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { LinkStore, type LinkRecord } from "./store.ts";
+import QRCode from "qrcode";
+import { LinkStore, isExpired, type LinkRecord } from "./store.ts";
 
 const PORT = Number(process.env.PORT ?? 4000);
 const BASE_URL = (process.env.BASE_URL ?? `http://localhost:${PORT}`).replace(/\/$/, "");
@@ -38,7 +39,15 @@ function isValidUrl(value: unknown): value is string {
   }
 }
 
-const view = (r: LinkRecord) => ({ ...r, shortUrl: `${BASE_URL}/${r.code}` });
+const view = (r: LinkRecord) => ({ ...r, expired: isExpired(r), shortUrl: `${BASE_URL}/${r.code}` });
+
+/** Allowed lifetimes for `expiresIn`, in milliseconds. */
+const LIFETIMES: Record<string, number> = {
+  "1h": 3_600_000,
+  "1d": 86_400_000,
+  "7d": 7 * 86_400_000,
+  "30d": 30 * 86_400_000,
+};
 
 app.use(express.json({ limit: "10kb" }));
 
@@ -55,11 +64,21 @@ app.get("/api/links", (_req, res) => {
 });
 
 app.post("/api/links", (req, res) => {
-  const { url, alias } = (req.body ?? {}) as { url?: unknown; alias?: unknown };
+  const { url, alias, expiresIn } = (req.body ?? {}) as { url?: unknown; alias?: unknown; expiresIn?: unknown };
 
   if (!isValidUrl(url)) {
     res.status(400).json({ error: "Enter a valid http(s) URL" });
     return;
+  }
+
+  let expiresAt: string | null = null;
+  if (expiresIn !== undefined && expiresIn !== "" && expiresIn !== "never") {
+    const ms = typeof expiresIn === "string" && Object.hasOwn(LIFETIMES, expiresIn) ? LIFETIMES[expiresIn] : undefined;
+    if (ms === undefined) {
+      res.status(400).json({ error: `expiresIn must be one of: never, ${Object.keys(LIFETIMES).join(", ")}` });
+      return;
+    }
+    expiresAt = new Date(Date.now() + ms).toISOString();
   }
 
   let code: string;
@@ -77,7 +96,22 @@ app.post("/api/links", (req, res) => {
     code = uniqueCode();
   }
 
-  res.status(201).json(view(store.create(code, url)));
+  res.status(201).json(view(store.create(code, url, expiresAt)));
+});
+
+app.get("/api/links/:code/qr", async (req, res) => {
+  const record = store.get(req.params.code);
+  if (!record) {
+    res.status(404).json({ error: "Link not found" });
+    return;
+  }
+  const svg = await QRCode.toString(`${BASE_URL}/${record.code}`, {
+    type: "svg",
+    margin: 2,
+    errorCorrectionLevel: "M",
+    color: { dark: "#16130f", light: "#fffdf6" },
+  });
+  res.type("image/svg+xml").set("Cache-Control", "public, max-age=86400").send(svg);
 });
 
 app.get("/api/links/:code", (req, res) => {
@@ -104,6 +138,10 @@ app.get("/:code", (req, res) => {
   const record = store.click(req.params.code);
   if (!record) {
     res.status(404).type("text/plain").send("Link not found");
+    return;
+  }
+  if (isExpired(record)) {
+    res.status(410).type("text/plain").send("This link has expired");
     return;
   }
   res.redirect(302, record.url);

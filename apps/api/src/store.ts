@@ -7,7 +7,12 @@ export interface LinkRecord {
   clicks: number;
   createdAt: string;
   lastClickedAt: string | null;
+  /** ISO time after which the link stops redirecting, or null for never. */
+  expiresAt: string | null;
 }
+
+export const isExpired = (r: LinkRecord, now = Date.now()) =>
+  r.expiresAt !== null && Date.parse(r.expiresAt) <= now;
 
 /** Tiny JSON-file backed store. Writes are debounced and atomic (tmp + rename). */
 export class LinkStore {
@@ -19,7 +24,7 @@ export class LinkStore {
     if (existsSync(file)) {
       try {
         const data = JSON.parse(readFileSync(file, "utf8")) as LinkRecord[];
-        for (const r of data) this.links.set(r.code, { ...r, lastClickedAt: r.lastClickedAt ?? null });
+        for (const r of data) this.links.set(r.code, { ...r, lastClickedAt: r.lastClickedAt ?? null, expiresAt: r.expiresAt ?? null });
       } catch (err) {
         console.error(`Could not read ${file}, starting empty:`, err);
       }
@@ -38,13 +43,14 @@ export class LinkStore {
     return [...this.links.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
-  create(code: string, url: string): LinkRecord {
+  create(code: string, url: string, expiresAt: string | null = null): LinkRecord {
     const record: LinkRecord = {
       code,
       url,
       clicks: 0,
       createdAt: new Date().toISOString(),
       lastClickedAt: null,
+      expiresAt,
     };
     this.links.set(code, record);
     this.scheduleSave();
@@ -53,7 +59,7 @@ export class LinkStore {
 
   click(code: string): LinkRecord | undefined {
     const r = this.links.get(code);
-    if (!r) return undefined;
+    if (!r || isExpired(r)) return r; // expired links are returned but not counted
     r.clicks += 1;
     r.lastClickedAt = new Date().toISOString();
     this.scheduleSave();
