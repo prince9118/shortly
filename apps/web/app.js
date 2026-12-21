@@ -10,6 +10,8 @@ let allLinks = [];
 let known = new Set(); // codes already rendered (so only new ones animate in)
 let clickMap = new Map(); // code -> clicks (to bump counters that changed)
 let firstLoad = true;
+let lastSig = ""; // fingerprint of the last data rendered, to skip no-op refreshes
+let loadFailed = false;
 
 $("prefix").textContent = `${location.host}/`;
 
@@ -67,6 +69,12 @@ function countTo(node, to) {
 }
 
 /* ---------- ledger ---------- */
+function metaText(meta) {
+  const { created, clicked } = meta.dataset;
+  meta.textContent = `snipped ${ago(created)}` + (clicked ? ` / last click ${ago(clicked)}` : "");
+}
+const refreshTimes = () => document.querySelectorAll(".meta").forEach(metaText);
+
 function renderLink(l, i) {
   const s = saved(l);
   const isNew = !known.has(l.code);
@@ -80,11 +88,10 @@ function renderLink(l, i) {
     ...(s > 0 ? [el("span", { className: "saved" }, `-${s} chars`)] : []),
   );
   const dest = el("div", { className: "dest", title: l.url }, l.url);
-  const meta = el(
-    "div",
-    { className: "meta" },
-    `snipped ${ago(l.createdAt)}` + (l.lastClickedAt ? ` / last click ${ago(l.lastClickedAt)}` : ""),
-  );
+  const meta = el("div", { className: "meta" });
+  meta.dataset.created = l.createdAt;
+  if (l.lastClickedAt) meta.dataset.clicked = l.lastClickedAt;
+  metaText(meta);
 
   const count = el("div", { className: `count${bumped ? " bump" : ""}` }, el("strong", {}, fmt(l.clicks)), el("span", {}, l.clicks === 1 ? "click" : "clicks"));
 
@@ -92,14 +99,21 @@ function renderLink(l, i) {
   const acts = el(
     "div",
     { className: "acts" },
-    el("button", { type: "button", onclick: () => copy(l.shortUrl) }, "copy"),
-    el("button", { type: "button", onclick: () => window.open(l.shortUrl, "_blank", "noopener") }, "open"),
+    el("button", { type: "button", ariaLabel: `Copy ${bare(l.shortUrl)}`, onclick: () => copy(l.shortUrl) }, "copy"),
+    el("button", { type: "button", ariaLabel: `Open ${bare(l.shortUrl)}`, onclick: () => window.open(l.shortUrl, "_blank", "noopener") }, "open"),
     el("button", {
       type: "button",
       className: "del",
+      ariaLabel: `Delete ${bare(l.shortUrl)}`,
       onclick: async () => {
         if (!confirm(`Delete ${l.shortUrl}?`)) return;
-        await fetch(`/api/links/${encodeURIComponent(l.code)}`, { method: "DELETE" });
+        try {
+          const res = await fetch(`/api/links/${encodeURIComponent(l.code)}`, { method: "DELETE" });
+          if (!res.ok && res.status !== 404) throw new Error();
+        } catch {
+          toast("Delete failed");
+          return;
+        }
         known.delete(l.code);
         clickMap.delete(l.code);
         allLinks = allLinks.filter((x) => x.code !== l.code);
@@ -144,16 +158,34 @@ function renderStats({ links, totals }) {
 async function load() {
   try {
     const res = await fetch("/api/links");
+    if (!res.ok) throw new Error();
     const data = await res.json();
+    loadFailed = false;
+    const sig = JSON.stringify(data.links.map((l) => [l.code, l.clicks, l.url]));
+    if (sig === lastSig) { refreshTimes(); return; } // nothing changed: keep the DOM (and focus) as is
+    lastSig = sig;
     allLinks = data.links;
     renderStats(data);
     renderList();
   } catch {
-    toast("Could not load links");
+    if (!loadFailed) toast("Could not load links"); // say it once, not on every poll
+    loadFailed = true;
+    if (firstLoad) $("empty").textContent = "// could not reach the server. retrying...";
   }
 }
 
-$("search").addEventListener("input", renderList);
+const search = $("search");
+search.addEventListener("input", renderList);
+search.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && search.value) { search.value = ""; renderList(); }
+});
+// "/" jumps to search
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.target.closest("input, textarea, [contenteditable]")) return;
+  e.preventDefault();
+  search.focus();
+});
 
 /* ---------- the snip: scissors cut the long url down to the short one ---------- */
 const GLYPHS = "abcdefghijkmnpqrstuvwxyz23456789";
@@ -165,12 +197,17 @@ async function snip(data) {
   const sc = $("snip-scissors"), fin = $("snip-final"), label = $("snip-label");
   const short = bare(data.shortUrl);
   const full = bare(data.url);
-  const long = full.length > 70 ? `${full.slice(0, 70)}...` : full;
-  const cut = Math.min(short.length, long.length);
-
-  box.hidden = false;
+  box.hidden = false; // visible first, so the line can be measured
   fin.hidden = true;
   line.hidden = false;
+
+  // fit the long url to the box width (~0.62em per monospace glyph)
+  const fontPx = parseFloat(getComputedStyle(line).fontSize) || 16;
+  const fits = Math.floor(line.clientWidth / (fontPx * 0.62)) - 3;
+  const max = Math.max(short.length + 6, Math.min(70, fits));
+  const long = full.length > max ? `${full.slice(0, max)}...` : full;
+  const cut = Math.min(short.length, long.length);
+
   label.textContent = "Snipping...";
   $("result-link").href = data.shortUrl;
   $("result-link").textContent = short;
@@ -225,6 +262,9 @@ async function snip(data) {
 }
 
 /* ---------- create ---------- */
+// clear a stale error as soon as the user edits
+for (const input of [urlInput, aliasInput]) input.addEventListener("input", () => { errorEl.hidden = true; });
+
 form.addEventListener("submit", async (e) => {
   e.preventDefault();
   errorEl.hidden = true;
@@ -270,5 +310,8 @@ function fillTrack(id, items, sep) {
 fillTrack("track-a", LONG_URLS, "✂");
 fillTrack("track-b", SHORT_DEMOS, "→");
 
+$("empty").textContent = "// loading...";
 load();
-setInterval(load, 15000);
+// poll for new clicks, but not while the tab is in the background
+setInterval(() => { if (!document.hidden) load(); }, 15000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
