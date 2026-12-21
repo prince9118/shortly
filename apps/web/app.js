@@ -105,6 +105,7 @@ function renderLink(l, i) {
   metaText(meta);
 
   const count = el("div", { className: `count${bumped ? " bump" : ""}` }, el("strong", {}, fmt(l.clicks)), el("span", {}, l.clicks === 1 ? "click" : "clicks"));
+  const graph = sparkline(l.history ?? []);
 
   const li = el("li", { className: `item${isNew ? " enter" : ""}${expired ? " expired" : ""}` });
   const name = bare(l.shortUrl);
@@ -155,11 +156,83 @@ function renderLink(l, i) {
     { className: "acts" },
     el("button", { type: "button", ariaLabel: `Copy ${name}`, onclick: () => copy(l.shortUrl) }, "copy"),
     el("button", { type: "button", ariaLabel: `QR code for ${name}`, onclick: () => showQr(l) }, "qr"),
+    el("button", { type: "button", ariaLabel: `Edit destination of ${name}`, onclick: () => editDest(l, li, dest) }, "edit"),
     del,
   );
-  li.append(code, dest, meta, el("div", { className: "side" }, count, acts));
+  li.append(code, dest, meta, el("div", { className: "side" }, graph, count, acts));
   if (isNew) li.style.animationDelay = `${firstLoad ? Math.min(i, 8) * 70 : 0}ms`;
   return li;
+}
+
+/** Bar chart of clicks per day, oldest first; today is the last bar. */
+function sparkline(days) {
+  const NS = "http://www.w3.org/2000/svg";
+  const W = 84, H = 28, n = days.length || 1, gap = 2;
+  const bw = (W - gap * (n - 1)) / n;
+  const max = Math.max(1, ...days);
+  const total = days.reduce((a, b) => a + b, 0);
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("class", "spark");
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", `${total} ${total === 1 ? "click" : "clicks"} in the last ${days.length} days`);
+  const title = document.createElementNS(NS, "title");
+  title.textContent = svg.getAttribute("aria-label");
+  svg.append(title);
+  days.forEach((v, i) => {
+    const h = v ? Math.max(3, (v / max) * H) : 1.5; // empty days show as a thin baseline
+    const r = document.createElementNS(NS, "rect");
+    r.setAttribute("x", (i * (bw + gap)).toFixed(2));
+    r.setAttribute("y", (H - h).toFixed(2));
+    r.setAttribute("width", bw.toFixed(2));
+    r.setAttribute("height", h.toFixed(2));
+    if (v) r.setAttribute("class", i === days.length - 1 ? "on today" : "on");
+    svg.append(r);
+  });
+  return svg;
+}
+
+/** Swap a row's destination for an inline form; Enter saves, Esc cancels. */
+let editing = null;
+function editDest(l, li, dest) {
+  if (editing) editing.cancel();
+  const input = el("input", { type: "url", value: l.url, required: true, ariaLabel: `New destination for ${bare(l.shortUrl)}` });
+  const save = el("button", { type: "submit", className: "mini solid" }, "Save");
+  const cancelBtn = el("button", { type: "button", className: "mini line" }, "Cancel");
+  const form = el("form", { className: "edit" }, input, save, cancelBtn);
+
+  const close = () => { form.replaceWith(dest); editing = null; };
+  const cancel = () => { close(); li.querySelector(".acts button:nth-child(3)")?.focus(); };
+  editing = { cancel };
+  cancelBtn.onclick = cancel;
+  input.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.preventDefault(); cancel(); } });
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const url = input.value.trim();
+    if (url === l.url) return cancel();
+    save.disabled = true;
+    try {
+      const res = await fetch(`/api/links/${encodeURIComponent(l.code)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Update failed");
+      close();
+      toast("Destination updated");
+      lastSig = ""; // force a re-render with the new url
+      load();
+    } catch (err) {
+      save.disabled = false;
+      toast(err.message);
+      input.focus();
+    }
+  });
+
+  dest.replaceWith(form);
+  input.focus();
+  input.select();
 }
 
 const SORTS = {
@@ -172,6 +245,7 @@ function renderList() {
   const q = $("search").value.trim().toLowerCase();
   const filtered = q ? allLinks.filter((l) => l.code.toLowerCase().includes(q) || l.url.toLowerCase().includes(q)) : allLinks;
   const links = [...filtered].sort(SORTS[$("sort").value] ?? SORTS.new);
+  editing = null; // the rows (and any open edit form) are about to be replaced
   $("list").replaceChildren(...links.map(renderLink));
   for (const l of allLinks) { known.add(l.code); clickMap.set(l.code, l.clicks); }
   firstLoad = false;
@@ -197,8 +271,9 @@ async function load() {
     if (!res.ok) throw new Error();
     const data = await res.json();
     loadFailed = false;
-    const sig = JSON.stringify(data.links.map((l) => [l.code, l.clicks, l.url, l.expired]));
+    const sig = JSON.stringify(data.links.map((l) => [l.code, l.clicks, l.url, l.expired, l.history]));
     if (sig === lastSig) { refreshTimes(); return; } // nothing changed: keep the DOM (and focus) as is
+    if (editing) return; // don't wipe out an open edit; the next poll picks up the change
     lastSig = sig;
     allLinks = data.links;
     renderStats(data);
@@ -384,6 +459,31 @@ function fillTrack(id, items, sep) {
 }
 fillTrack("track-a", LONG_URLS, "✂");
 fillTrack("track-b", SHORT_DEMOS, "→");
+
+/* ---------- theme ---------- */
+// No saved choice means "follow the system". The button switches to the opposite
+// of what is showing now and remembers it.
+const systemDark = matchMedia("(prefers-color-scheme: dark)");
+const ICONS = {
+  // shown when the page is light: a moon (go dark)
+  light: '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>',
+  // shown when the page is dark: a sun (go light)
+  dark: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+};
+const currentTheme = () => document.documentElement.dataset.theme || (systemDark.matches ? "dark" : "light");
+function paintThemeButton() {
+  const t = currentTheme();
+  $("theme-icon").innerHTML = ICONS[t];
+  $("theme").ariaLabel = `Switch to ${t === "dark" ? "light" : "dark"} theme`;
+}
+$("theme").addEventListener("click", () => {
+  const next = currentTheme() === "dark" ? "light" : "dark";
+  document.documentElement.dataset.theme = next;
+  try { localStorage.setItem("theme", next); } catch {}
+  paintThemeButton();
+});
+systemDark.addEventListener("change", paintThemeButton);
+paintThemeButton();
 
 $("empty").textContent = "// loading...";
 load();

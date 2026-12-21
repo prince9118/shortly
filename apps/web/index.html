@@ -3,8 +3,13 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#f3efe4">
-  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#f3efe4" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#15130f" media="(prefers-color-scheme: dark)">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    // apply a saved theme before first paint, so there is no flash of the wrong one
+    try { const t = localStorage.getItem("theme"); if (t) document.documentElement.dataset.theme = t; } catch {}
+  </script>
   <title>Shortly - Snip your links</title>
   <meta name="description" content="Snip long URLs down to size, pick your own alias, and keep count of every click.">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23ff4a1c'/%3E%3Cpath d='M7 22l18-12' stroke='%2316130f' stroke-width='4'/%3E%3C/svg%3E">
@@ -16,7 +21,12 @@
 <body>
   <header class="bar wrap rise" style="--d:0ms">
     <a class="logo" href="/">shortly<span>.</span></a>
-    <p class="tally"><b id="total-links">0</b> links <i>/</i> <b id="total-clicks">0</b> clicks</p>
+    <div class="bar-right">
+      <p class="tally"><b id="total-links">0</b> links <i>/</i> <b id="total-clicks">0</b> clicks</p>
+      <button id="theme" class="theme" type="button" aria-label="Switch to dark theme">
+        <svg id="theme-icon" viewBox="0 0 24 24" aria-hidden="true"></svg>
+      </button>
+    </div>
   </header>
 
   <section class="hero wrap">

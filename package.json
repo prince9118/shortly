@@ -2,14 +2,15 @@
   "name": "shortly",
   "version": "1.0.0",
   "private": true,
-  "workspaces":[
+  "workspaces": [
     "apps/*",
     "packages/*"
   ],
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
-    "dev":"npm run dev --workspaces"
+    "test": "npm test --workspaces --if-present",
+    "dev": "npm run dev --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present"
   },
   "keywords": [],
   "author": "",
